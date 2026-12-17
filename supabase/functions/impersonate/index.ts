@@ -1,9 +1,9 @@
 // Setup type definitions for built-in Supabase Runtime APIs
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { isFromSlack } from "./slack-signature.ts";
 // Helper to parse Slack's x-www-form-urlencoded payload
-async function parseSlackBody(req) {
-  const bodyText = await req.text();
+function parseSlackBody(bodyText) {
   const params = new URLSearchParams(bodyText);
   const data = {};
   for (const [key, value] of params.entries())data[key] = value;
@@ -18,15 +18,25 @@ Deno.serve(async (req)=>{
         status: 405
       });
     }
-    const slackData = await parseSlackBody(req);
+    // This makes a link that signs in as anyone, so only our Slack app may ask.
+    // Without the secret nothing can be checked, and nothing is allowed.
+    const bodyText = await req.text();
+    const signingSecret = Deno.env.get("SLACK_SIGNING_SECRET")?.trim() ?? "";
+    if (!signingSecret) console.error("SLACK_SIGNING_SECRET is not set; refusing every request");
+    if (!await isFromSlack(req.headers, bodyText, signingSecret)) {
+      console.warn("Refused a request that isn't from our Slack app");
+      return new Response("Unauthorized", {
+        status: 401
+      });
+    }
+    const slackData = parseSlackBody(bodyText);
     const email = slackData.text?.trim();
     const channel = slackData.channel_name; // Slack field is channel_name
-    console.log("Incoming Slack data:", slackData);
     // Only respond to a specific channel if needed
     if (channel && channel !== "shoreline-impersonate") {
       console.log("Ignored command from channel:", channel);
       return new Response(JSON.stringify({
-        response_type: "in_",
+        response_type: "ephemeral",
         text: "⚠️ This command can only be used in #shoreline-impersonate."
       }), {
         status: 200,
@@ -37,7 +47,7 @@ Deno.serve(async (req)=>{
     }
     if (!email) {
       return new Response(JSON.stringify({
-        response_type: "in_channel",
+        response_type: "ephemeral",
         text: "⚠️ Please provide an email, e.g. `/impersonate user@example.com`"
       }), {
         status: 200,
@@ -51,7 +61,7 @@ Deno.serve(async (req)=>{
     if (!supabaseUrl || !supabaseKey) {
       console.error("Missing Supabase environment variables");
       return new Response(JSON.stringify({
-        response_type: "in_channel",
+        response_type: "ephemeral",
         text: "❌ Server misconfigured. Missing Supabase credentials."
       }), {
         status: 200,
@@ -66,7 +76,7 @@ Deno.serve(async (req)=>{
     const user = list.users.find((u)=>u.email === email);
     if (listError || !user) {
       return new Response(JSON.stringify({
-        response_type: "in_channel",
+        response_type: "ephemeral",
         text: "❌ Incorrect email address."
       }), {
         status: 200,
@@ -80,7 +90,7 @@ Deno.serve(async (req)=>{
       type: "magiclink",
       email,
       options: {
-        redirectTo: "https://shoreline.islandshq.xyz/login"
+        redirectTo: "https://app.hirewithshoreline.com/home"
       }
     });
     if (error) {
@@ -95,10 +105,11 @@ Deno.serve(async (req)=>{
         }
       });
     }
-    console.log("✅ Magic link generated:", data?.properties?.action_link);
+    // Never log the link: it signs in as this person.
+    console.log("✅ Magic link generated:", { email, requestedBy: slackData.user_name, slackUserId: slackData.user_id });
     // Respond publicly in Slack
     return new Response(JSON.stringify({
-      response_type: "in_channel",
+      response_type: "ephemeral",
       text: `✅ Magic link for *${email}*:\n${data?.properties?.action_link}`
     }), {
       status: 200,
