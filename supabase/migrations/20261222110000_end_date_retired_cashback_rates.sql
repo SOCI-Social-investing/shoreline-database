@@ -7,6 +7,14 @@
 -- replaced: it ended the day the next rate for the same company (or the next
 -- default rate) started. A rate that was removed with nothing after it keeps no
 -- end date and stays hidden, because when it stopped applying is unknown.
+
+-- A rate replaced on the day it started ends that same day, so the end date
+-- may equal the start date (it was strictly after before). When two rates
+-- cover the same day, the newer one applies.
+alter table public.cashback_config drop constraint valid_date_range;
+alter table public.cashback_config
+  add constraint valid_date_range check (effective_to is null or effective_to >= effective_from);
+
 update public.cashback_config c
 set effective_to = greatest(
   c.effective_from,
